@@ -45,7 +45,7 @@ Inherit from the built-in you are replacing, as above, rather than from `modules
 
 Two caveats. Built-in modules keep state on their class table, which `require` shares between the built-in and your subclass — so a replacement and its built-in must never run at the same time, which is why this is a swap rather than a side-by-side load. And a replacement inherits no version guarantee: an RGMercs update can change the built-in's internals out from under your overrides, so re-test after updating.
 
-Without `_replaces`, declaring a built-in's name is still refused as a collision. The loot modules (LootNScoot, SmartLoot) and the UserModules module itself cannot be replaced.
+Without `_replaces`, declaring a built-in's name is still refused as a collision. The loot modules (LootNScoot, SmartLoot, Emulooter) and the UserModules module itself cannot be replaced.
 
 ## Refresh vs. reload
 

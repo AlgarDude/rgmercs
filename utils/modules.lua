@@ -81,6 +81,7 @@ function Modules:load(lootModule)
         Debug        = require("modules.debug"):New(),
         LootNScoot   = lootModule == "LootNScoot" and require("modules.lootnscoot"):New() or nil,
         SmartLoot    = lootModule == "SmartLoot" and require("modules.smartloot"):New() or nil,
+        Emulooter    = lootModule == "Emulooter" and require("modules.emulooter"):New() or nil,
     }
 end
 

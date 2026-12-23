@@ -73,7 +73,7 @@ Globals.UserModuleManifest            = {}
 Globals.Constants                     = {}
 
 Globals.Constants.DefaultEmuServers   = Set.new({ "Project Lazarus", "EQ Might", })
-Globals.Constants.LootModuleTypes     = { 'None', 'LootNScoot', 'SmartLoot', }
+Globals.Constants.LootModuleTypes     = { 'None', 'LootNScoot', 'SmartLoot', 'Emulooter', }
 Globals.Constants.RGCasters           = Set.new({ "BRD", "BST", "CLR", "DRU", "ENC", "MAG", "NEC", "PAL", "RNG", "SHD",
     "SHM", "WIZ", })
 Globals.Constants.RGMelee             = Set.new({ "BRD", "SHD", "PAL", "WAR", "ROG", "BER", "MNK", "RNG", "BST", })
