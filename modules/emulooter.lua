@@ -225,6 +225,7 @@ function Module:LootMessageHandler()
         if mail.Server ~= Globals.CurServer or mail.Who ~= Globals.CurLoadedChar then return end
 
         self.TempSettings.Answered = true
+        self.TempSettings.HasWork = mail.Work == true
         if mail.Subject == 'busy' then
             if mail.Town then
                 self.TempSettings.InTown = true
@@ -244,6 +245,7 @@ function Module:ClearLooting()
     self.TempSettings.Looting = false
     self.TempSettings.InTown = false
     self.TempSettings.Answered = false
+    self.TempSettings.HasWork = false
 end
 
 function Module:Shutdown()
@@ -309,6 +311,13 @@ function Module:GiveTime()
 
     suppressWarning = false
 
+    -- A copy that was just started hasn't heard from us
+    local scriptId = mq.TLO.Lua.Script('emulooter').PID()
+    if scriptId ~= self.TempSettings.ScriptId then
+        self:ClearLooting()
+        self.TempSettings.ScriptId = scriptId
+    end
+
     if self.TempSettings.Looting then
         self:DoLooting()
         return
@@ -322,6 +331,8 @@ function Module:GiveTime()
         self:SendTurn('stop')
         return
     end
+
+    if not self.TempSettings.HasWork then return end
 
     if (not Config:GetSetting('EmulooterBreakInvis') and mq.TLO.Me.Invis()) or mq.TLO.Me.Feigning() then return end
 
@@ -343,12 +354,6 @@ function Module:GiveTime()
             Logger.log_super_verbose("\ay::LOOT:: \arHolding!\ax Waiting for combat to settle before looting.")
             return
         end
-    end
-
-    -- Emulooter has its own range settings, up to these
-    if mq.TLO.SpawnCount("npccorpse radius 1000")() == 0 and mq.TLO.SpawnCount("npc treasure radius 500")() == 0
-        and mq.TLO.SpawnCount(string.format("pccorpse %s radius 1000", mq.TLO.Me.CleanName()))() == 0 then
-        return
     end
 
     if not Core.CombatActionsCheck() then return end
