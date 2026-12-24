@@ -9,6 +9,7 @@ local Events          = require("utils.events")
 local Globals         = require('utils.globals')
 local Logger          = require("utils.logger")
 local Modules         = require("utils.modules")
+local Targeting       = require("utils.targeting")
 local Ui              = require('utils.ui')
 
 local suppressWarning = true
@@ -24,7 +25,7 @@ Module.FAQ             = {
     {
         Question = "How do I use Emulooter with RGMercs?",
         Answer = "Choose Emulooter as the Loot Module Type and turn on Load Emulooter. RGMercs then tells it when each character may loot, and waits while it does.\n\n" ..
-            "Looting stops for a fight, a needed heal, a mez or a charm. Looting Timeout is how long it may go on before RGMercs takes another turn.\n\n" ..
+            "Looting stops when a fight gets within Assist Range, or for a needed heal, a mez or a charm. After Looting Timeout it finishes the corpse it is on, and RGMercs takes another turn.\n\n" ..
             "Rules, chests, vendors and the bank are handled in Emulooter: type /el to open it, or /el help for a list of commands.",
         Settings_Used = "UseEmulooter",
     },
@@ -85,7 +86,7 @@ Module.DefaultConfig   = {
         Header = "Loot(Emu)",
         Category = "Emulooter",
         Index = 5,
-        Tooltip = "The length of time in seconds that RGMercs will allow Emulooter to loot in a single check.",
+        Tooltip = "The length of time in seconds that Emulooter may keep starting on corpses in a single check.",
         Default = 5,
         Min = 1,
         Max = 30,
@@ -96,7 +97,7 @@ Module.DefaultConfig   = {
         Header = "Loot(Emu)",
         Category = "Emulooter",
         Index = 6,
-        Tooltip = "If chase is on, we won't loot (and will abort looting) any corpses when the chase target is farther than this value away from us.",
+        Tooltip = "If chase is on, we won't loot corpses farther than this from the chase target, and will abort looting when the chase target is farther than this away from us.",
         Default = 300,
         Min = 1,
         Max = 20000,
@@ -147,16 +148,24 @@ function Module:Render()
         "Directed control of the Emulooter script for looting on emu servers.\nSee the Loot category in the General options for integration settings.\nType /el to open Emulooter for all else.")
 end
 
+--- Whether a fight has come within assist range.
+---@return boolean
+function Module:FightIsHere()
+    if Combat.GetCombatState() ~= "Combat" then return false end
+    return Combat.FallbackCombatHolding or Targeting.XTHaterInRange(Config:GetSetting('AssistRange'))
+end
+
 --- Waits while Emulooter works, until it is done or something more important comes up.
 function Module:DoLooting()
-    local maxWait = Config:GetSetting('EmulooterLootingTimeout') * 1000
+    -- Emulooter ends its turn by itself, so this only catches a corpse that takes far too long
+    local giveUpAt = Globals.GetTimeMS() + (Config:GetSetting('EmulooterLootingTimeout') + 10) * 1000
     while self.TempSettings.Looting do
         if mq.TLO.Lua.Script('emulooter').Status() ~= 'RUNNING' then
             self:ClearLooting()
             break
         end
 
-        if Combat.GetCombatState() == "Combat" and not Config:GetSetting('EmulooterCombatLooting') then
+        if not Config:GetSetting('EmulooterCombatLooting') and self:FightIsHere() then
             self:AbortLooting("combat")
             break
         end
@@ -173,14 +182,13 @@ function Module:DoLooting()
                 break
             end
 
-            if maxWait <= 0 then
+            if Globals.GetTimeMS() > giveUpAt then
                 self:AbortLooting("timeout")
                 break
             end
         end
 
         mq.delay(20, function() return not self.TempSettings.Looting end)
-        maxWait = maxWait - 20
         mq.doevents()
         Events.DoEvents()
     end
@@ -205,6 +213,7 @@ end
 ---@param reason string|nil Why to stop
 function Module:SendTurn(subject, reason)
     self.TempSettings.Turn = (self.TempSettings.Turn or 0) + 1
+    self.TempSettings.SentNear, self.TempSettings.SentRange = self:GetLeash()
     self.Actor:send({ mailbox = 'emulooter', script = 'emulooter', server = Globals.CurServer, character = Globals.CurLoadedChar, }, {
         Subject = subject,
         Server = Globals.CurServer,
@@ -215,6 +224,9 @@ function Module:SendTurn(subject, reason)
         Why = reason,
         InCombat = Config:GetSetting('EmulooterCombatLooting'),
         WhileInvis = Config:GetSetting('EmulooterBreakInvis'),
+        Seconds = Config:GetSetting('EmulooterLootingTimeout'),
+        Near = self.TempSettings.SentNear,
+        NearRange = self.TempSettings.SentRange,
     })
 end
 
@@ -280,6 +292,14 @@ function Module:SyncLootScript()
     self.TempSettings.DirectingEmulooter = true
 end
 
+--- Finds who we have to stay near while looting, and how near.
+---@return string|nil name Nil when we aren't chasing anyone
+---@return number|nil range
+function Module:GetLeash()
+    if not Config:GetSetting('ChaseOn') or Core.GetChaseTarget() == Globals.CurLoadedChar then return nil end
+    return Core.GetChaseTarget(), Config:GetSetting('EmulooterMaxChaseDistance')
+end
+
 --- Checks that the chase target is near enough to loot.
 ---@return boolean
 function Module:CheckChaseTargetInRange()
@@ -324,6 +344,10 @@ function Module:GiveTime()
     end
 
     if Globals.GetTimeMS() < (self.TempSettings.NextAsk or 0) then return end
+
+    -- What it says it has to do depends on who we are chasing
+    local near, range = self:GetLeash()
+    if near ~= self.TempSettings.SentNear or range ~= self.TempSettings.SentRange then self.TempSettings.Answered = false end
 
     -- Emulooter does nothing until it hears from us, and only tells us about a trip to town once it has
     if not self.TempSettings.Answered then
