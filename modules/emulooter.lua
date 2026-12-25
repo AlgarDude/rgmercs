@@ -25,7 +25,8 @@ Module.FAQ             = {
     {
         Question = "How do I use Emulooter with RGMercs?",
         Answer = "Choose Emulooter as the Loot Module Type and turn on Load Emulooter. RGMercs then tells it when each character may loot, and waits while it does.\n\n" ..
-            "Looting stops when a fight gets within Assist Range, or for a needed heal, a mez or a charm. After Looting Timeout it finishes the corpse it is on, and RGMercs takes another turn.\n\n" ..
+            "Looting goes on until nothing is left. It stops when a fight gets within Assist Range, or for a needed heal, a mez or a charm, and starts again once no fight has been that close for the length of Loot Delay.\n\n" ..
+            "To keep a puller moving, turn off Open Corpses While Pulling on that character. The others open the corpses, and the puller only loots what is meant for it.\n\n" ..
             "Rules, chests, vendors and the bank are handled in Emulooter: type /el to open it, or /el help for a list of commands.",
         Settings_Used = "UseEmulooter",
     },
@@ -59,7 +60,7 @@ Module.DefaultConfig   = {
         Header = "Loot(Emu)",
         Category = "Emulooter",
         Index = 3,
-        Tooltip = "The length of time in seconds we will wait after combat ends before looting.",
+        Tooltip = "The length of time in seconds we will wait after a fight was last within Assist Range before looting.",
         Default = 2,
         Min = 0,
         Max = 30,
@@ -80,16 +81,14 @@ Module.DefaultConfig   = {
         Tooltip = "Hold looting if you are currently meditating.",
         Default = false,
     },
-    ['EmulooterLootingTimeout']                = {
-        DisplayName = "Looting Timeout",
+    ['EmulooterOpenWhilePulling']              = {
+        DisplayName = "Open Corpses While Pulling",
         Group = "General",
         Header = "Loot(Emu)",
         Category = "Emulooter",
         Index = 5,
-        Tooltip = "The length of time in seconds that Emulooter may keep starting on corpses in a single check.",
-        Default = 5,
-        Min = 1,
-        Max = 30,
+        Tooltip = "Enables opening corpses while pulls are on. When disabled, we only loot what is meant for us, unless nobody else nearby can open corpses.",
+        Default = true,
     },
     ['EmulooterMaxChaseDistance']              = {
         DisplayName = "Max Chase Targ Dist",
@@ -152,13 +151,20 @@ end
 ---@return boolean
 function Module:FightIsHere()
     if Combat.GetCombatState() ~= "Combat" then return false end
-    return Combat.FallbackCombatHolding or Targeting.XTHaterInRange(Config:GetSetting('AssistRange'))
+    if not Combat.FallbackCombatHolding and not Targeting.XTHaterInRange(Config:GetSetting('AssistRange')) then return false end
+    self.TempSettings.LastFight = Globals.GetTimeMS()
+    return true
+end
+
+--- Whether Emulooter should leave opening corpses to the others.
+---@return boolean
+function Module:LeavesCorpses()
+    return Config:GetSetting('DoPull') and not Config:GetSetting('EmulooterOpenWhilePulling')
 end
 
 --- Waits while Emulooter works, until it is done or something more important comes up.
 function Module:DoLooting()
-    -- Emulooter ends its turn by itself, so this only catches a corpse that takes far too long
-    local giveUpAt = Globals.GetTimeMS() + (Config:GetSetting('EmulooterLootingTimeout') + 10) * 1000
+    self.TempSettings.HeardAt = Globals.GetTimeMS()
     while self.TempSettings.Looting do
         if mq.TLO.Lua.Script('emulooter').Status() ~= 'RUNNING' then
             self:ClearLooting()
@@ -182,8 +188,10 @@ function Module:DoLooting()
                 break
             end
 
-            if Globals.GetTimeMS() > giveUpAt then
-                self:AbortLooting("timeout")
+            -- Emulooter says so with every step it takes, and gets no more turns until it answers again
+            if Globals.GetTimeMS() - self.TempSettings.HeardAt > 30000 then
+                self:AbortLooting("no word from Emulooter")
+                self:ClearLooting()
                 break
             end
         end
@@ -214,6 +222,7 @@ end
 function Module:SendTurn(subject, reason)
     self.TempSettings.Turn = (self.TempSettings.Turn or 0) + 1
     self.TempSettings.SentNear, self.TempSettings.SentRange = self:GetLeash()
+    self.TempSettings.SentNoOpen = self:LeavesCorpses()
     self.Actor:send({ mailbox = 'emulooter', script = 'emulooter', server = Globals.CurServer, character = Globals.CurLoadedChar, }, {
         Subject = subject,
         Server = Globals.CurServer,
@@ -224,7 +233,7 @@ function Module:SendTurn(subject, reason)
         Why = reason,
         InCombat = Config:GetSetting('EmulooterCombatLooting'),
         WhileInvis = Config:GetSetting('EmulooterBreakInvis'),
-        Seconds = Config:GetSetting('EmulooterLootingTimeout'),
+        NoOpen = self.TempSettings.SentNoOpen,
         Near = self.TempSettings.SentNear,
         NearRange = self.TempSettings.SentRange,
     })
@@ -236,6 +245,7 @@ function Module:LootMessageHandler()
         local mail = message()
         if mail.Server ~= Globals.CurServer or mail.Who ~= Globals.CurLoadedChar then return end
 
+        self.TempSettings.HeardAt = Globals.GetTimeMS()
         self.TempSettings.Answered = true
         self.TempSettings.HasWork = mail.Work == true
         if mail.Subject == 'busy' then
@@ -331,6 +341,8 @@ function Module:GiveTime()
 
     suppressWarning = false
 
+    local fightIsHere = self:FightIsHere()
+
     -- A copy that was just started hasn't heard from us
     local scriptId = mq.TLO.Lua.Script('emulooter').PID()
     if scriptId ~= self.TempSettings.ScriptId then
@@ -345,9 +357,9 @@ function Module:GiveTime()
 
     if Globals.GetTimeMS() < (self.TempSettings.NextAsk or 0) then return end
 
-    -- What it says it has to do depends on who we are chasing
+    -- What it says it has to do depends on who we are chasing and whether it opens corpses
     local near, range = self:GetLeash()
-    if near ~= self.TempSettings.SentNear or range ~= self.TempSettings.SentRange then self.TempSettings.Answered = false end
+    if near ~= self.TempSettings.SentNear or range ~= self.TempSettings.SentRange or self:LeavesCorpses() ~= self.TempSettings.SentNoOpen then self.TempSettings.Answered = false end
 
     -- Emulooter does nothing until it hears from us, and only tells us about a trip to town once it has
     if not self.TempSettings.Answered then
@@ -373,9 +385,9 @@ function Module:GiveTime()
     end
 
     if not Config:GetSetting('EmulooterCombatLooting') then
-        if Combat.GetCachedCombatState() == "Combat" then return end
-        if not Combat.CombatSettled(Config:GetSetting('EmulooterLootDelay') * 1000) then
-            Logger.log_super_verbose("\ay::LOOT:: \arHolding!\ax Waiting for combat to settle before looting.")
+        if fightIsHere then return end
+        if Globals.GetTimeMS() - (self.TempSettings.LastFight or 0) < Config:GetSetting('EmulooterLootDelay') * 1000 then
+            Logger.log_super_verbose("\ay::LOOT:: \arHolding!\ax Waiting for the fight to settle before looting.")
             return
         end
     end
